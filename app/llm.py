@@ -176,7 +176,14 @@ class LLMClient:
         """Auxiliary model for query rewriting and context candidate selection."""
         if self.is_mock or not self.settings.is_provider_ready("small"):
             return self._mock_small_json(system, user)
-        return self._call_json(tier="small", system=system, user=user, temperature=0.0)
+        try:
+            return self._call_json(tier="small", system=system, user=user, temperature=0.0)
+        except LLMUnavailableError:
+            # Planning is auxiliary: a bad / expired small-model key must not
+            # kill /analyze or /rag/search on Render. Fall back to the
+            # deterministic planner; the main model still does the analysis.
+            logger.warning("Small-model LLM call failed; falling back to mock planner")
+            return self._mock_small_json(system, user)
 
     def main_json(self, system: str, user: str) -> Dict[str, Any]:
         """Primary reasoning model for contract risk analysis."""

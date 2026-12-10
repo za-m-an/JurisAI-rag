@@ -54,18 +54,46 @@ class Settings:
             return (self.rag_llm_provider or self.llm_provider or "openai").lower()
         return (self.llm_provider or "anthropic").lower()
 
+    @staticmethod
+    def _key_matches_provider(provider: str, key: str) -> bool:
+        """Reject a key that clearly belongs to another provider.
+
+        Render / Vercel deployments forward keys per-request, and the web
+        frontend falls back to the main provider's key when no RAG key is
+        configured. An Anthropic key (``sk-ant-...``) sent to OpenAI (or an
+        OpenAI-style ``sk-...`` key sent to Anthropic) always fails with
+        401, and previously that failure killed the whole /analyze request
+        in the planning stage. Treat such a key as absent so the affected
+        tier falls back to its deterministic mock planner instead.
+        """
+        if not key:
+            return False
+        if provider == "anthropic":
+            return key.startswith("sk-ant-")
+        if provider in ("openai", "deepseek", "openrouter"):
+            return not key.startswith("sk-ant-")
+        return True
+
     def get_api_key(self, tier: str = "main") -> str:
         provider = self.get_provider(tier)
         if tier in ("small", "rag") and self.rag_llm_api_key:
-            return self.rag_llm_api_key
+            if self._key_matches_provider(provider, self.rag_llm_api_key):
+                return self.rag_llm_api_key
+            return ""
         if provider == "anthropic":
-            return self.anthropic_api_key
+            return self.anthropic_api_key if self._key_matches_provider(provider, self.anthropic_api_key) else ""
         if provider == "openai":
-            return self.openai_api_key
+            return self.openai_api_key if self._key_matches_provider(provider, self.openai_api_key) else ""
         if provider == "deepseek":
-            return self.deepseek_api_key or self.openai_api_key
+            for candidate in (self.deepseek_api_key, self.openai_api_key):
+                if self._key_matches_provider(provider, candidate):
+                    return candidate
+            return ""
         if provider == "openrouter":
-            return self.openrouter_api_key or self.custom_llm_api_key or self.openai_api_key
+            for candidate in (self.openrouter_api_key, self.custom_llm_api_key, self.openai_api_key):
+                if self._key_matches_provider(provider, candidate):
+                    return candidate
+            return ""
         if provider == "aws":
             return self.aws_api_key or self.custom_llm_api_key
         if provider == "custom":

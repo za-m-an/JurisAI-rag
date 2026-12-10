@@ -5,8 +5,12 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     EMBEDDINGS_BACKEND=hash \
-    MOCK_LLM=1 \
     PORT=8001
+
+# NOTE: MOCK_LLM is intentionally NOT set here. config.py auto-detects it:
+# mock mode when no LLM key is configured, real mode when one is.
+# Baking MOCK_LLM=1 into the image previously forced mock mode on Render
+# even when real keys were set in the Render dashboard.
 
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt

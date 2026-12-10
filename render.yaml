@@ -1,0 +1,27 @@
+# Render Blueprint for the JurisAI RAG backend.
+# Deploy with "New > Blueprint" in Render, or connect this repo as a Docker
+# Web Service. Secrets (RAG_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY)
+# must be set in the Render dashboard — they are never committed here.
+# The frontend (Vercel) must then point RAG_BASE_URL at this service's
+# https://<name>.onrender.com URL, with the same RAG_API_KEY.
+services:
+  - type: web
+    name: jurisai-rag
+    env: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: ENV
+        value: production
+      - key: EMBEDDINGS_BACKEND
+        value: hash
+      - key: MOCK_LLM
+        value: "0"
+      - key: CORS_ORIGINS
+        value: https://jurisai-web-six.vercel.app
+      - key: RAG_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
