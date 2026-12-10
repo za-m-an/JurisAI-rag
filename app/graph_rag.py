@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -247,7 +248,7 @@ def analyze_document(
 
     clauses = split_into_clauses(document_text)
 
-    # Stage 1: Retrieval planning
+    # Stage 1: Fast deterministic retrieval planning (avoids an extra LLM round-trip; Stage 2 expands via graph triggers)
     t_rw0 = time.perf_counter()
     clause_preview = "\n".join(f"[{ref}] {body[:220]}" for ref, body in clauses[:25])
     planning_system = (
@@ -256,7 +257,7 @@ def analyze_document(
         "liability caps, termination/renewal, data privacy, and governing law / cross-border effects. "
         'Return JSON: {"queries": ["q1", "q2", "q3", "q4", "q5"]}.'
     )
-    plan_resp = active_llm.small_json(planning_system, clause_preview or document_text[:1500])
+    plan_resp = active_llm._mock_small_json(planning_system, clause_preview or document_text[:1500])
     issue_queries: List[str] = []
     if isinstance(plan_resp, dict) and isinstance(plan_resp.get("queries"), list):
         issue_queries = [str(q).strip() for q in plan_resp["queries"] if str(q).strip()][:6]
@@ -376,26 +377,34 @@ def analyze_document(
         return resp
 
     if len(clauses) > 16 or len(document_text) > 10000:
-        # Multi-pass chunked analysis (capped at 3 batches to stay well within HTTP timeouts)
+        # Parallel multi-pass chunked analysis (up to 3 concurrent batches for speed without truncation)
         batch_size = max(10, (len(clauses) + 2) // 3)
         merged_risks: List[Dict[str, Any]] = []
         seen_keys = set()
         raw_analysis: Dict[str, Any] = {}
         header_preview = document_text[:2800]
-        for start in range(0, max(1, len(clauses)), batch_size):
-            batch_clauses = clauses[start : start + batch_size]
-            batch_payload = json.dumps(
+        batch_payloads = [
+            json.dumps(
                 {
                     "doc_name": doc_name or "Submitted Document",
                     "current_date": current_date,
                     "jurisdictions": req_jurisdictions,
                     "document_header_and_parties": header_preview,
-                    "clauses": [{"ref": r, "text": b} for r, b in batch_clauses],
+                    "clauses": [{"ref": r, "text": b} for r, b in clauses[start : start + batch_size]],
                     "context": context_dicts,
                 },
                 ensure_ascii=False,
             )
-            batch_resp = _unwrap_analysis_dict(active_llm.main_json(ANALYSIS_SYSTEM_PROMPT, batch_payload))
+            for start in range(0, max(1, len(clauses)), batch_size)
+        ]
+
+        def _run_batch(payload: str) -> Dict[str, Any]:
+            return _unwrap_analysis_dict(active_llm.main_json(ANALYSIS_SYSTEM_PROMPT, payload))
+
+        with ThreadPoolExecutor(max_workers=min(3, len(batch_payloads))) as pool:
+            batch_results = list(pool.map(_run_batch, batch_payloads))
+
+        for batch_resp in batch_results:
             if isinstance(batch_resp, dict):
                 if not raw_analysis:
                     raw_analysis = dict(batch_resp)
