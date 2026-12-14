@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from .bd_graph_store import BDLawsGraphStore
 from .legal_structures import (
     ArticleNumber,
     ArticleSummary,
@@ -51,6 +52,7 @@ class LegalKnowledgeGraph:
         self.difficulty_index: Dict[str, Set[str]] = {}  # topic/trigger -> set of provision_ids
         self.jurisdiction_index: Dict[str, Set[str]] = {"BD": set(), "US": set(), "EU": set()}
         self.keyword_index: Dict[str, Set[str]] = {}  # word -> set of provision_ids
+        self.bd_store: Optional[BDLawsGraphStore] = None
 
     def add_law(self, law: Law) -> None:
         """Register a law node in the graph."""
@@ -359,6 +361,36 @@ class LegalKnowledgeGraph:
 
         # Expand subgraph through law edges & companion statutes
         expanded = self.expand_subgraph(top_seeds, depth=1)
+
+        # Merge hits from the complete 58-volume Laws of Bangladesh SQLite FTS5 + REFERS_TO graph
+        if "BD" in allowed_jurisdictions and self.bd_store and self.bd_store.available:
+            bd_hits = self.bd_store.search(query=query, k=k)
+            if bd_hits:
+                seen_cits = set()
+                merged: List[Dict[str, Any]] = []
+                # Keep top curated hits (especially US/EU + curated BD difficulty edges/precedents)
+                curated_cap = max(2, k // 2) if allowed_jurisdictions == {"BD"} else max(3, (k * 2) // 3)
+                for item in expanded[:curated_cap]:
+                    nc = normalize_citation(item.get("citation_string", ""))
+                    if nc not in seen_cits:
+                        seen_cits.add(nc)
+                        merged.append(item)
+                for item in bd_hits:
+                    if len(merged) >= k:
+                        break
+                    nc = normalize_citation(item.get("citation_string", ""))
+                    if nc not in seen_cits:
+                        seen_cits.add(nc)
+                        merged.append(item)
+                for item in expanded[curated_cap:]:
+                    if len(merged) >= k:
+                        break
+                    nc = normalize_citation(item.get("citation_string", ""))
+                    if nc not in seen_cits:
+                        seen_cits.add(nc)
+                        merged.append(item)
+                return merged[:k]
+
         return expanded[:k]
 
     def verify_citation(self, citation_string: str, quote: Optional[str] = None) -> Dict[str, Any]:
@@ -392,6 +424,11 @@ class LegalKnowledgeGraph:
                             break
 
         if not matched_node_id:
+            if self.bd_store and self.bd_store.available:
+                bd_ver = self.bd_store.verify_citation(citation_string, quote=quote)
+                if bd_ver:
+                    bd_ver["verified"] = True
+                    return bd_ver
             return {
                 "status": "unverified",
                 "reason": f"Citation '{citation_string}' not found in legal knowledge graph.",
@@ -452,18 +489,19 @@ class LegalKnowledgeGraph:
         eu_count = len([p for p in self.provisions.values() if p.jurisdiction == "EU"])
         full_text_count = len([p for p in self.provisions.values() if bool(p.full_text and len(p.full_text) > 40)])
 
+        bd_extra = self.bd_store.get_stats() if (self.bd_store and self.bd_store.available) else {"acts": 0, "sections": 0, "refers_to_edges": 0}
         return {
-            "documents": len(self.provisions) + len(self.precedents),
+            "documents": len(self.provisions) + len(self.precedents) + bd_extra["sections"],
             "by_jurisdiction": {
-                "BD": bd_count,
+                "BD": bd_count + bd_extra["sections"],
                 "US": us_count,
                 "EU": eu_count,
             },
-            "full_text_documents": full_text_count,
-            "total_laws": len(self.laws),
-            "total_provisions": len(self.provisions),
+            "full_text_documents": full_text_count + bd_extra["sections"],
+            "total_laws": len(self.laws) + bd_extra["acts"],
+            "total_provisions": len(self.provisions) + bd_extra["sections"],
             "total_precedents": len(self.precedents),
-            "total_edges": sum(len(e) for e in self.out_edges.values()),
+            "total_edges": sum(len(e) for e in self.out_edges.values()) + bd_extra["refers_to_edges"],
         }
 
     def save_to_file(self, file_path: Path) -> None:
@@ -505,5 +543,9 @@ class LegalKnowledgeGraph:
             src = edge_item["source"]
             e = LawEdge.from_dict(edge_item["edge"])
             graph.add_edge(src, e)
+
+        bd_db = file_path.parent / "bd_laws_graph.sqlite"
+        if bd_db.exists() or Path(str(bd_db) + ".gz").exists():
+            graph.bd_store = BDLawsGraphStore(bd_db)
 
         return graph

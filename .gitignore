@@ -8,3 +8,7 @@ __pycache__/
 venv/
 *.log
 .DS_Store
+
+# Uncompressed SQLite DB is generated automatically from bd_laws_graph.sqlite.gz
+data/bd_laws_graph.sqlite
+data/bd_laws_graph.sqlite.tmp
