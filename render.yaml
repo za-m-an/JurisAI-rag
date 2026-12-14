@@ -18,7 +18,9 @@ services:
       - key: MOCK_LLM
         value: "0"
       - key: CORS_ORIGINS
-        value: https://jurisai-web-six.vercel.app
+        value: https://jurisai.consulting,https://www.jurisai.consulting,https://jurisai-web-six.vercel.app
+      - key: CORS_ACCEPTANCE
+        value: https://jurisai.consulting,https://www.jurisai.consulting
       - key: RAG_API_KEY
         sync: false
       - key: ANTHROPIC_API_KEY

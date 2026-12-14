@@ -190,8 +190,30 @@ def load_settings() -> Settings:
     except ValueError:
         max_doc_chars = 150000
 
-    raw_cors = os.getenv("CORS_ORIGINS", "").strip()
-    cors_origins = [o.strip() for o in raw_cors.split(",") if o.strip()] if raw_cors else []
+    raw_cors_parts = [
+        os.getenv("CORS_ORIGINS", "").strip(),
+        os.getenv("CORS_ACCEPTANCE", "").strip(),
+    ]
+    cors_origins: List[str] = []
+    seen_origins = set()
+    for part in raw_cors_parts:
+        if not part:
+            continue
+        for item in part.split(","):
+            origin = item.strip().rstrip("/")
+            if not origin:
+                continue
+            candidates = []
+            if origin == "*" or origin.startswith("http://") or origin.startswith("https://"):
+                candidates.append(origin)
+            else:
+                candidates.append(f"https://{origin}")
+                if not origin.startswith("www.") and not origin.startswith("localhost"):
+                    candidates.append(f"https://www.{origin}")
+            for c in candidates:
+                if c not in seen_origins:
+                    seen_origins.add(c)
+                    cors_origins.append(c)
 
     data_dir = Path(os.getenv("RAG_DATA_DIR", str(DEFAULT_DATA_DIR)))
     chroma_dir = Path(os.getenv("RAG_CHROMA_DIR", str(DEFAULT_CHROMA_DIR)))
